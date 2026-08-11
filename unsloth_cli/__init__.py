@@ -35,6 +35,7 @@ from unsloth_cli.commands.inference import inference
 from unsloth_cli.commands.chat import chat
 from unsloth_cli.commands.start import start_app
 from unsloth_cli.commands.export import export, list_checkpoints
+from unsloth_cli.commands.import_sources import import_app
 from unsloth_cli.commands.studio import (
     run as studio_run,
     studio_app,
@@ -139,6 +140,11 @@ app.command()(chat)
 app.command()(export)
 app.command("list-checkpoints")(list_checkpoints)
 app.add_typer(studio_app, name = "studio", help = "Unsloth Studio commands.")
+app.add_typer(
+    import_app,
+    name = "import",
+    help = "Import a project from another agent tool (Cursor) into Unsloth.",
+)
 app.add_typer(
     start_app,
     name = "start",

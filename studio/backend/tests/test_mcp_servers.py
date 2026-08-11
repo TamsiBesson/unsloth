@@ -85,13 +85,13 @@ def test_validate_url_rejects_bad(bad):
 
 
 def test_normalize_headers():
-    from routes.mcp_servers import _normalize_headers
+    from core.inference.mcp_config_import import normalize_headers
 
-    assert _normalize_headers({"  Auth  ": "Bearer x", "": "ignored"}) == {"Auth": "Bearer x"}
-    assert _normalize_headers({"X": 42}) == {"X": "42"}
-    assert _normalize_headers({}) is None
-    assert _normalize_headers(None) is None
-    assert _normalize_headers({"   ": "x"}) is None
+    assert normalize_headers({"  Auth  ": "Bearer x", "": "ignored"}) == {"Auth": "Bearer x"}
+    assert normalize_headers({"X": 42}) == {"X": "42"}
+    assert normalize_headers({}) is None
+    assert normalize_headers(None) is None
+    assert normalize_headers({"   ": "x"}) is None
 
 
 def test_changes_from_payload_tristate_headers():

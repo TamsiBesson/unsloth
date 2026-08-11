@@ -4,7 +4,6 @@
 import asyncio
 import json
 import uuid
-from urllib.parse import urlparse
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,12 +18,16 @@ from core.inference.mcp_client import (
     is_stdio,
     list_tools_async,
     parse_server_headers,
-    parse_stdio_command,
     probe_timeout,
     record_probe_failure,
     stdio_mcp_enabled,
 )
-from core.inference.mcp_config_import import parse_mcp_config
+from core.inference.mcp_config_import import (
+    McpAddressError,
+    normalize_headers,
+    parse_mcp_config,
+    validate_address,
+)
 from models.mcp_servers import (
     McpServerCreate,
     McpServerImportRequest,
@@ -42,70 +45,26 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 
 
-def _looks_like_command(value: str) -> bool:
-    """Whitespace is a one-way signal: a URL can't hold an unencoded space, so
-    a value with whitespace is definitely a command. No whitespace proves
-    nothing (a lone token may be a single-arg command or a scheme-less URL)."""
-    return any(ch.isspace() for ch in value)
-
-
 def _validate_url(url: str) -> str:
-    trimmed = (url or "").strip()
-    if not trimmed:
-        raise HTTPException(status_code = 400, detail = "url must not be empty")
-    # When stdio is enabled, a non-HTTP value is a local command (reuses this
-    # field so stdio servers ride existing CRUD/storage).
-    if stdio_mcp_enabled() and is_stdio(trimmed):
-        try:
-            parts = parse_stdio_command(trimmed)
-        except ValueError as exc:
+    """HTTP face of ``validate_address``: the same gate, raised as a 400.
+
+    A quoting failure keeps its original behaviour of logging the parse error
+    server-side while the client only sees the curated sentence.
+    """
+    try:
+        # The gate is read through this module so a test (and the stdio route
+        # gates below) can patch one name and have validation follow.
+        return validate_address(url, allow_stdio = stdio_mcp_enabled())
+    except McpAddressError as exc:
+        if exc.cause is not None:
             raise log_and_http_error(
-                exc,
+                exc.cause,
                 400,
-                "Invalid command. Check quoting and try again.",
+                str(exc),
                 event = "mcp_servers.invalid_command",
                 log = logger,
             )
-        if not parts or not parts[0].strip():
-            raise HTTPException(status_code = 400, detail = "command must not be empty")
-        if "://" in parts[0]:
-            # A URL-scheme first token is a mistyped URL, not a command. Reject
-            # cleanly instead of exec-ing it (mirrors the frontend check).
-            raise HTTPException(
-                status_code = 400,
-                detail = "Enter an http(s):// URL, or a local command whose "
-                "first token is an executable (not a URL).",
-            )
-        return trimmed
-    parsed = urlparse(trimmed)
-    if parsed.scheme not in ("http", "https"):
-        if _looks_like_command(trimmed):
-            detail = (
-                "Local commands aren't enabled on this server. To allow them, "
-                "set UNSLOTH_STUDIO_ALLOW_STDIO_MCP=1 and restart Unsloth, or use "
-                "an http:// or https:// URL instead."
-            )
-        else:
-            detail = (
-                "MCP server address must start with http:// or https:// "
-                "(for example https://example.com/mcp)."
-            )
-        raise HTTPException(status_code = 400, detail = detail)
-    if not parsed.netloc:
-        raise HTTPException(status_code = 400, detail = "url is missing a host")
-    return trimmed
-
-
-def _normalize_headers(headers: dict[str, str] | None) -> dict[str, str] | None:
-    """Trim header names, drop empties, coerce values to str; None if empty."""
-    if not headers:
-        return None
-    out: dict[str, str] = {}
-    for raw_key, value in headers.items():
-        key = str(raw_key).strip()
-        if key:
-            out[key] = str(value)
-    return out or None
+        raise HTTPException(status_code = 400, detail = str(exc))
 
 
 def _row_to_response(row: dict) -> McpServerResponse:
@@ -134,7 +93,7 @@ async def create_mcp_server(
     if not display_name:
         raise HTTPException(status_code = 400, detail = "display_name must not be empty")
     url = _validate_url(payload.url)
-    headers = _normalize_headers(payload.headers)
+    headers = normalize_headers(payload.headers)
     # OAuth is HTTP-only; force it off for stdio commands so a stale flag can't
     # push the probe onto the 305s OAuth timeout. Backend enforces this.
     use_oauth = payload.use_oauth and not is_stdio(url)
@@ -163,7 +122,7 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
     if "url" in sent:
         changes["url"] = _validate_url(payload.url or "")
     if "headers" in sent:
-        headers = _normalize_headers(payload.headers)
+        headers = normalize_headers(payload.headers)
         changes["headers_json"] = json.dumps(headers) if headers else None
     if "is_enabled" in sent:
         if payload.is_enabled is None:
@@ -303,7 +262,7 @@ async def import_mcp_servers(
         if url in seen_urls:
             skipped.append(entry.display_name)
             continue
-        headers = _normalize_headers(entry.headers)
+        headers = normalize_headers(entry.headers)
         server_id = uuid.uuid4().hex[:16]
         mcp_servers_db.create_server(
             id = server_id,
@@ -327,7 +286,7 @@ async def test_mcp_server(
     # frontend's create-form pre-flight gets the same error semantics as the
     # save call. Only catch transport/timeout errors below.
     url = _validate_url(payload.url)
-    headers = _normalize_headers(payload.headers)
+    headers = normalize_headers(payload.headers)
     try:
         tools = await list_tools_async(
             url = url,

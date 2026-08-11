@@ -8,19 +8,49 @@ A stdio entry (``command`` + ``args`` + ``env``) is joined into the single
 command string the ``url`` field already stores; a remote entry (``url`` +
 ``headers``) maps straight through. Parsing never raises on a single bad entry:
 it returns ``(entries, errors)`` so one malformed server can't sink the import.
+
+``validate_address`` and ``normalize_headers`` are the storage-shape checks the
+HTTP route applies before writing a row. They live here rather than in the route
+so the offline importers (see core/cursor_import) apply the same stdio gate and
+the same rejection messages without depending on the FastAPI layer.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urlparse
 
-from core.inference.mcp_client import join_stdio_command
+from core.inference.mcp_client import (
+    is_stdio,
+    join_stdio_command,
+    parse_stdio_command,
+    stdio_mcp_enabled,
+)
 
 _SCALAR = (str, int, float, bool)
 _UNSUPPORTED_STDIO_FIELDS = ("cwd", "envFile")
 _UNSUPPORTED_TIMEOUT_FIELDS = ("timeout", "timeoutMs", "timeoutSeconds")
 _HTTP_REMOTE_TYPES = ("http", "streamableHttp")
+
+
+class McpAddressError(ValueError):
+    """An address that is neither a usable http(s) URL nor a runnable command.
+
+    The message is already user-facing, so the HTTP route can hand it straight
+    to a 400. ``cause`` is set only when a quoting error is what made a command
+    unparseable: that one carries a curated message and the route logs the
+    original server-side rather than echoing it back.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        cause: Optional[Exception] = None,
+    ):
+        super().__init__(message)
+        self.cause = cause
 
 
 @dataclass
@@ -31,6 +61,77 @@ class ParsedMcpEntry:
     is_stdio: bool
     is_enabled: bool = True
     use_oauth: bool = False
+
+
+def _looks_like_command(value: str) -> bool:
+    """Whitespace is a one-way signal: a URL can't hold an unencoded space, so
+    a value with whitespace is definitely a command. No whitespace proves
+    nothing (a lone token may be a single-arg command or a scheme-less URL)."""
+    return any(ch.isspace() for ch in value)
+
+
+def validate_address(address: str, *, allow_stdio: Optional[bool] = None) -> str:
+    """Return the trimmed address, or raise ``McpAddressError``.
+
+    Mirrors what the storage layer can hold: one ``url`` column doubling as a
+    stdio command line, so a non-HTTP value is only accepted while stdio is
+    enabled on this host. ``allow_stdio`` defaults to the host policy; callers
+    pass it explicitly when the gate they answer to is their own.
+    """
+    if allow_stdio is None:
+        allow_stdio = stdio_mcp_enabled()
+    trimmed = (address or "").strip()
+    if not trimmed:
+        raise McpAddressError("url must not be empty")
+    # When stdio is enabled, a non-HTTP value is a local command (reuses this
+    # field so stdio servers ride existing CRUD/storage).
+    if allow_stdio and is_stdio(trimmed):
+        try:
+            parts = parse_stdio_command(trimmed)
+        except ValueError as exc:
+            raise McpAddressError(
+                "Invalid command. Check quoting and try again.",
+                cause = exc,
+            )
+        if not parts or not parts[0].strip():
+            raise McpAddressError("command must not be empty")
+        if "://" in parts[0]:
+            # A URL-scheme first token is a mistyped URL, not a command. Reject
+            # cleanly instead of exec-ing it (mirrors the frontend check).
+            raise McpAddressError(
+                "Enter an http(s):// URL, or a local command whose "
+                "first token is an executable (not a URL)."
+            )
+        return trimmed
+    parsed = urlparse(trimmed)
+    if parsed.scheme not in ("http", "https"):
+        if _looks_like_command(trimmed):
+            detail = (
+                "Local commands aren't enabled on this server. To allow them, "
+                "set UNSLOTH_STUDIO_ALLOW_STDIO_MCP=1 and restart Unsloth, or use "
+                "an http:// or https:// URL instead."
+            )
+        else:
+            detail = (
+                "MCP server address must start with http:// or https:// "
+                "(for example https://example.com/mcp)."
+            )
+        raise McpAddressError(detail)
+    if not parsed.netloc:
+        raise McpAddressError("url is missing a host")
+    return trimmed
+
+
+def normalize_headers(headers: Optional[dict[str, str]]) -> Optional[dict[str, str]]:
+    """Trim header names, drop empties, coerce values to str; None if empty."""
+    if not headers:
+        return None
+    out: dict[str, str] = {}
+    for raw_key, value in headers.items():
+        key = str(raw_key).strip()
+        if key:
+            out[key] = str(value)
+    return out or None
 
 
 def _coerce_str_dict(value: dict) -> dict[str, str]:
