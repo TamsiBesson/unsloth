@@ -292,6 +292,7 @@ from datetime import datetime
 from routes import (
     auth_router,
     chat_history_router,
+    cursor_import_router,
     data_recipe_router,
     datasets_router,
     export_router,
@@ -1369,6 +1370,7 @@ app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(cursor_import_router, prefix = "/api/import", tags = ["import"])
 app.include_router(prompts_router, prefix = "/api/prompts", tags = ["prompts"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])

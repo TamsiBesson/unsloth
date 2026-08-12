@@ -9,13 +9,17 @@ Studio stores".
 """
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
 from core.cursor_import import discovery, rules, transcripts
 from core.cursor_import.importer import (
     CursorImportError,
+    import_all_cursor_workspaces,
     import_cursor_project,
+    import_cursor_workspace,
     project_id_for,
 )
 from storage import mcp_servers_db, studio_db
@@ -26,6 +30,15 @@ def _reset_db(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
     monkeypatch.setattr(studio_db, "_schema_ready", False)
     monkeypatch.setattr(mcp_servers_db, "_schema_ready", False)
+
+
+def _slug(project) -> str:
+    return discovery.state_slug_candidates(project.resolve())[0]
+
+
+def _stored_project(project):
+    """The Studio project a checkout imports into, keyed the way the code keys it."""
+    return studio_db.get_chat_project(project_id_for(_slug(project)))
 
 
 def _transcript(lines: list[dict]) -> str:
@@ -149,6 +162,88 @@ def test_global_mcp_config_is_opt_in(cursor_project):
     assert opted_in.global_mcp_config is not None
 
 
+# ── the project list ────────────────────────────────────────────────
+
+
+def test_a_slug_resolves_back_to_the_folder_it_names(cursor_project):
+    project, _ = cursor_project
+    assert discovery.resolve_state_slug(_slug(project)) == project.resolve()
+
+
+def test_a_slug_whose_folder_is_gone_resolves_to_nothing(tmp_path):
+    folder = tmp_path / "deleted-later"
+    folder.mkdir()
+    slug = discovery.state_slug_candidates(folder.resolve())[0]
+    folder.rmdir()
+    assert discovery.resolve_state_slug(slug) is None
+
+
+def test_an_ambiguous_slug_resolves_to_nothing_rather_than_a_guess(tmp_path):
+    # `<tmp>/a/b-c` and `<tmp>/a/b/c` dash to the same slug, so the name alone
+    # cannot say which was meant and neither may be assumed.
+    (tmp_path / "a" / "b-c").mkdir(parents = True)
+    (tmp_path / "a" / "b" / "c").mkdir(parents = True)
+    slug = discovery.state_slug_candidates((tmp_path / "a" / "b-c").resolve())[0]
+    assert discovery.resolve_state_slug(slug) is None
+
+
+def test_the_project_list_reports_counts_and_the_resolved_folder(cursor_project):
+    project, home = cursor_project
+    listed = discovery.list_cursor_workspaces(home)
+
+    assert [workspace.slug for workspace in listed] == [_slug(project)]
+    workspace = listed[0]
+    assert workspace.name == "my-app"
+    assert workspace.project_path == project.resolve()
+    assert workspace.session_count == 1
+    assert workspace.has_config is True
+    assert workspace.last_used_ms > 0
+
+
+def test_the_project_list_keeps_a_project_whose_folder_is_gone(cursor_project, tmp_path):
+    project, home = cursor_project
+    orphan = home / "projects" / "Users-someone-a-project-deleted-long-ago"
+    (orphan / "agent-transcripts" / "session-9").mkdir(parents = True)
+    (orphan / "agent-transcripts" / "session-9" / "session-9.jsonl").write_text(
+        _transcript([_turn("user", [{"type": "text", "text": "hi"}])]), encoding = "utf-8"
+    )
+
+    listed = {workspace.slug: workspace for workspace in discovery.list_cursor_workspaces(home)}
+
+    gone = listed[orphan.name]
+    assert gone.project_path is None
+    assert gone.session_count == 1
+    # No folder to read a name from, and this slug is not under this machine's
+    # home directory, so there is nothing to drop from it either.
+    assert gone.name == orphan.name
+
+
+def test_the_project_list_skips_state_directories_with_nothing_in_them(cursor_project):
+    _, home = cursor_project
+    (home / "projects" / "Users-someone-empty" / "agent-transcripts").mkdir(parents = True)
+    (home / "projects" / ".agent-data-cleanup-2026-01-01").mkdir(parents = True)
+
+    slugs = [workspace.slug for workspace in discovery.list_cursor_workspaces(home)]
+
+    assert "Users-someone-empty" not in slugs
+    assert ".agent-data-cleanup-2026-01-01" not in slugs
+
+
+def test_the_project_list_puts_the_most_recently_used_first(cursor_project):
+    project, home = cursor_project
+    older = home / "projects" / "Users-someone-older" / "agent-transcripts" / "session-8"
+    older.mkdir(parents = True)
+    transcript = older / "session-8.jsonl"
+    transcript.write_text(
+        _transcript([_turn("user", [{"type": "text", "text": "old"}])]), encoding = "utf-8"
+    )
+    os.utime(transcript, (1_000_000, 1_000_000))
+
+    listed = discovery.list_cursor_workspaces(home)
+
+    assert [workspace.slug for workspace in listed] == [_slug(project), "Users-someone-older"]
+
+
 # ── rules ───────────────────────────────────────────────────────────
 
 
@@ -192,7 +287,7 @@ def test_instructions_carry_agents_md_and_always_applied_rules(tmp_path):
         rules.parse_rule("---\ndescription: A\nalwaysApply: true\n---\nalways text", "a.mdc"),
         rules.parse_rule("---\ndescription: B\nalwaysApply: false\n---\nconditional text", "b.mdc"),
     ]
-    text = rules.build_project_instructions(tmp_path, [("AGENTS.md", "agents text")], parsed)
+    text = rules.build_project_instructions(str(tmp_path), [("AGENTS.md", "agents text")], parsed)
     assert "agents text" in text
     assert "always text" in text
     # A conditional rule is not always-on, so it must not land in instructions.
@@ -273,7 +368,7 @@ def test_import_writes_project_rules_mcp_and_history(cursor_project, tmp_path, m
     # not depend on this host's tool policy, which can veto the var.
     result = import_cursor_project(project, home = home, allow_stdio = True)
 
-    stored = studio_db.get_chat_project(project_id_for(project.resolve()))
+    stored = _stored_project(project)
     assert stored is not None
     assert stored["name"] == "Cursor · my-app"
     assert "Run the tests before pushing." in stored["instructions"]
@@ -349,7 +444,7 @@ def test_history_can_be_skipped(cursor_project, tmp_path, monkeypatch):
     assert result.threads == []
     assert studio_db.list_chat_threads() == []
     # Config still landed, so the project row exists to hold it.
-    assert studio_db.get_chat_project(project_id_for(project.resolve())) is not None
+    assert _stored_project(project) is not None
 
 
 def test_limit_keeps_the_most_recent_sessions(cursor_project, tmp_path, monkeypatch):
@@ -364,8 +459,6 @@ def test_limit_keeps_the_most_recent_sessions(cursor_project, tmp_path, monkeypa
         _transcript([_turn("user", [{"type": "text", "text": "older question"}])]),
         encoding = "utf-8",
     )
-    import os
-
     os.utime(older_file, (1_000_000, 1_000_000))
 
     result = import_cursor_project(project, home = home, limit = 1)
@@ -399,8 +492,7 @@ def test_a_no_config_pass_keeps_the_instructions_an_earlier_import_wrote(
     import_cursor_project(project, home = home)
     import_cursor_project(project, home = home, include_config = False)
 
-    stored = studio_db.get_chat_project(project_id_for(project.resolve()))
-    assert "Run the tests before pushing." in stored["instructions"]
+    assert "Run the tests before pushing." in _stored_project(project)["instructions"]
 
 
 def test_a_renamed_or_archived_chat_survives_a_re_import(cursor_project, tmp_path, monkeypatch):
@@ -423,6 +515,137 @@ def test_import_rejects_a_path_that_is_not_a_directory(tmp_path, monkeypatch):
     missing = tmp_path / "nope"
     with pytest.raises(CursorImportError):
         import_cursor_project(missing)
+
+
+def test_importing_by_slug_lands_in_the_same_project_as_importing_by_folder(
+    cursor_project, tmp_path, monkeypatch
+):
+    # The two entry points are one project: the checkout path and the list entry
+    # describe the same thing, and a user who uses both must not get a duplicate.
+    _reset_db(tmp_path, monkeypatch)
+    project, home = cursor_project
+
+    by_folder = import_cursor_project(project, home = home)
+    by_slug = import_cursor_workspace(_slug(project), home = home)
+
+    assert by_slug.project_id == by_folder.project_id
+    assert len(studio_db.list_chat_projects()) == 1
+    assert len(studio_db.list_chat_threads()) == 1
+    assert by_slug.already_imported is True
+
+
+def test_importing_a_workspace_the_user_named_keeps_that_name(
+    cursor_project, tmp_path, monkeypatch
+):
+    _reset_db(tmp_path, monkeypatch)
+    project, home = cursor_project
+
+    import_cursor_workspace(_slug(project), home = home, name = "Header work")
+    assert _stored_project(project)["name"] == "Header work"
+
+    # A later pass has nothing better to say than the name already on the row.
+    import_cursor_workspace(_slug(project), home = home)
+    assert _stored_project(project)["name"] == "Header work"
+
+
+def test_importing_everything_covers_each_project_once(cursor_project, tmp_path, monkeypatch):
+    _reset_db(tmp_path, monkeypatch)
+    project, home = cursor_project
+    second = home / "projects" / "Users-someone-second-app" / "agent-transcripts" / "session-7"
+    second.mkdir(parents = True)
+    (second / "session-7.jsonl").write_text(
+        _transcript([_turn("user", [{"type": "text", "text": "second project question"}])]),
+        encoding = "utf-8",
+    )
+
+    results = import_all_cursor_workspaces(home = home, allow_stdio = True)
+
+    assert {result.slug for result in results} == {_slug(project), "Users-someone-second-app"}
+    assert len(studio_db.list_chat_projects()) == 2
+    assert len(studio_db.list_chat_threads()) == 2
+    # The MCP config is only reachable through the checkout, so the project whose
+    # folder is gone contributes history alone.
+    orphan = next(result for result in results if result.folder_missing)
+    assert orphan.mcp_created == []
+    assert orphan.threads
+    assert any("no longer exists" in warning for warning in orphan.warnings)
+
+
+def test_importing_everything_writes_a_shared_mcp_server_once(
+    cursor_project, tmp_path, monkeypatch
+):
+    _reset_db(tmp_path, monkeypatch)
+    project, home = cursor_project
+    twin = tmp_path / "workspace" / "my-twin"
+    (twin / ".cursor").mkdir(parents = True)
+    (twin / ".cursor" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"docs": {"url": "https://example.com/mcp"}}}),
+        encoding = "utf-8",
+    )
+    twin_state = home / "projects" / discovery.state_slug_candidates(twin.resolve())[0]
+    (twin_state / "agent-transcripts" / "session-6").mkdir(parents = True)
+    (twin_state / "agent-transcripts" / "session-6" / "session-6.jsonl").write_text(
+        _transcript([_turn("user", [{"type": "text", "text": "twin question"}])]),
+        encoding = "utf-8",
+    )
+
+    results = import_all_cursor_workspaces(home = home, allow_stdio = True)
+
+    servers = [row["display_name"] for row in mcp_servers_db.list_servers()]
+    assert sorted(servers) == ["docs", "local-fs"]
+    assert sum(len(result.mcp_created) for result in results) == 2
+    assert any(result.mcp_skipped == ["docs"] for result in results)
+
+
+def test_a_session_filed_under_two_projects_is_imported_once(cursor_project, tmp_path, monkeypatch):
+    # Cursor records a session that began before a folder was opened under both
+    # that folder and the no-folder window. It is one conversation either way.
+    _reset_db(tmp_path, monkeypatch)
+    project, home = cursor_project
+    shared = home / "projects" / discovery.NO_FOLDER_SLUG / "agent-transcripts" / "session-1"
+    shared.mkdir(parents = True)
+    (shared / "session-1.jsonl").write_text(
+        _transcript([_turn("user", [{"type": "text", "text": "Fix the header spacing"}])]),
+        encoding = "utf-8",
+    )
+
+    results = import_all_cursor_workspaces(home = home)
+
+    assert len(studio_db.list_chat_threads()) == 1
+    # The folder owns it, so the no-folder window is the one that gives it up.
+    no_folder = next(result for result in results if result.slug == discovery.NO_FOLDER_SLUG)
+    real = next(result for result in results if result.slug == _slug(project))
+    assert real.threads and no_folder.threads == []
+    assert no_folder.shared_sessions == 1
+    thread = studio_db.list_chat_threads()[0]
+    assert thread["projectId"] == real.project_id
+
+
+def test_a_project_with_no_folder_is_named_after_its_slug_not_its_last_token(cursor_project):
+    _, home = cursor_project
+    slug_root = discovery.state_slug_candidates(Path.home().resolve())[0]
+    orphan = home / "projects" / f"{slug_root}-work-www.example.com-fr"
+    (orphan / "agent-transcripts" / "session-5").mkdir(parents = True)
+    (orphan / "agent-transcripts" / "session-5" / "session-5.jsonl").write_text(
+        _transcript([_turn("user", [{"type": "text", "text": "hi"}])]), encoding = "utf-8"
+    )
+
+    listed = {item.slug: item for item in discovery.list_cursor_workspaces(home)}
+
+    # "fr" would be the last token and would name nothing recognisable.
+    assert listed[orphan.name].name == "work-www.example.com-fr"
+
+
+def test_importing_a_slug_cursor_never_recorded_is_an_error(tmp_path, monkeypatch):
+    _reset_db(tmp_path, monkeypatch)
+    with pytest.raises(CursorImportError):
+        import_cursor_workspace("Users-nobody-nothing", home = tmp_path / "cursor-home")
+
+
+def test_a_slug_shaped_like_a_path_is_refused_rather_than_joined(tmp_path, monkeypatch):
+    _reset_db(tmp_path, monkeypatch)
+    with pytest.raises(CursorImportError):
+        import_cursor_workspace("../../etc", home = tmp_path / "cursor-home")
 
 
 def test_import_of_an_empty_folder_says_so(tmp_path, monkeypatch):

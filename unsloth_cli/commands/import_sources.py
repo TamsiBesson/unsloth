@@ -24,6 +24,7 @@ import_app = typer.Typer(
     context_settings = {"help_option_names": ["-h", "--help"]},
 )
 
+_PANEL_WHICH = "Which projects"
 _PANEL_SELECT = "What to import"
 _PANEL_HISTORY = "History"
 
@@ -45,9 +46,30 @@ def _bullets(
 
 @import_app.command("cursor")
 def cursor(
-    path: Path = typer.Argument(
-        Path("."),
-        help = "The project folder as opened in Cursor (its transcripts are keyed on that path).",
+    path: Optional[Path] = typer.Argument(
+        None,
+        help = "The project folder as opened in Cursor. Defaults to the current directory.",
+    ),
+    list_projects: bool = typer.Option(
+        False,
+        "--list",
+        "-l",
+        rich_help_panel = _PANEL_WHICH,
+        help = "List the projects Cursor has on this machine and exit.",
+    ),
+    every: bool = typer.Option(
+        False,
+        "--all",
+        "-a",
+        rich_help_panel = _PANEL_WHICH,
+        help = "Import every project Cursor has, not just one folder.",
+    ),
+    slugs: Optional[list[str]] = typer.Option(
+        None,
+        "--slug",
+        "-s",
+        rich_help_panel = _PANEL_WHICH,
+        help = "Import the project Cursor records under this name (repeatable). See --list.",
     ),
     config: bool = typer.Option(
         True,
@@ -78,7 +100,7 @@ def cursor(
         "--limit",
         "-n",
         rich_help_panel = _PANEL_HISTORY,
-        help = "Import only the N most recently used sessions.",
+        help = "Import only the N most recently used sessions per project.",
     ),
     dry_run: bool = typer.Option(
         False,
@@ -86,7 +108,7 @@ def cursor(
         help = "Report what would be imported and write nothing.",
     ),
 ):
-    """Import a Cursor project's config, rules and agent history into Unsloth.
+    """Import Cursor projects -- config, rules and agent history -- into Unsloth.
 
     Re-importing the same project updates what it created rather than
     duplicating it, so this is safe to run again after more work in Cursor.
@@ -94,40 +116,84 @@ def cursor(
     if limit is not None and limit < 1:
         typer.echo("Error: --limit must be 1 or more.", err = True)
         raise typer.Exit(code = 2)
+    chosen = [every, bool(slugs), path is not None]
+    if sum(1 for value in chosen if value) > 1:
+        typer.echo("Error: choose one of a folder, --slug or --all.", err = True)
+        raise typer.Exit(code = 2)
 
     with studio_backend_imports("unsloth import cursor"):
         from studio.backend.core.cursor_import import (
             CursorImportError,
+            import_all_cursor_workspaces,
             import_cursor_project,
+            list_cursor_workspaces,
         )
 
+    if list_projects:
+        _list(list_cursor_workspaces())
+        return
+
+    selection = {
+        "include_config": config,
+        "include_mcp": mcp,
+        "include_global_mcp": global_mcp,
+        "include_history": history,
+        "limit": limit,
+        "dry_run": dry_run,
+    }
     try:
-        result = import_cursor_project(
-            path,
-            include_config = config,
-            include_mcp = mcp,
-            include_global_mcp = global_mcp,
-            include_history = history,
-            limit = limit,
-            dry_run = dry_run,
-        )
+        if every or slugs:
+            results = import_all_cursor_workspaces(slugs = slugs or None, **selection)
+        else:
+            results = [import_cursor_project(path or Path("."), **selection)]
     except CursorImportError as exc:
         typer.echo(f"Error: {exc}", err = True)
         raise typer.Exit(code = 2)
 
-    _report(result)
+    _report_all(results)
 
-    if not result.imported_anything:
+
+def _list(workspaces: list) -> None:
+    if not workspaces:
+        typer.echo("Cursor has no projects recorded on this machine.")
+        return
+    typer.echo(f"{len(workspaces)} Cursor project(s), most recently used first:\n")
+    for workspace in workspaces:
+        location = workspace.path_display
+        if workspace.project_path is None:
+            location += "  (folder no longer exists; history only)"
+        typer.echo(f"  {workspace.name}  --  {workspace.session_count} session(s)")
+        typer.echo(f"    {location}")
+    typer.echo("\nImport one with --slug, or all of them with --all.")
+
+
+def _report_all(results: list) -> None:
+    for index, result in enumerate(results):
+        if index:
+            typer.echo("\n" + "─" * 60)
+        _report(result)
+
+    if not any(result.imported_anything for result in results):
         # Nothing found is a real answer, not a failure: the exit code stays 0
         # so a wrapper script can run this over several folders.
-        typer.echo("Nothing to import.")
+        typer.echo("\nNothing to import.")
         return
 
-    if result.dry_run:
+    if len(results) > 1:
+        chats = sum(len(result.threads) for result in results)
+        messages = sum(result.message_count for result in results)
+        verb = "Would import" if results[0].dry_run else "Imported"
+        typer.echo(
+            f"\n{verb} {len(results)} projects, {chats} chats, {messages} messages in total."
+        )
+
+    if results[0].dry_run:
         typer.echo("\nDry run: nothing was written. Re-run without --dry-run to import.")
-    else:
-        typer.echo(f"\nImported into Studio project '{result.project_name}'.")
+    elif len(results) == 1:
+        typer.echo(f"\nImported into Studio project '{results[0].project_display_name}'.")
         typer.echo("Open Unsloth Studio and pick a local model to continue any of these chats.")
+    else:
+        typer.echo("\nOpen Unsloth Studio and pick a local model to continue any of these chats.")
 
 
 def _report(result) -> None:

@@ -23,12 +23,28 @@ class _FakeImportError(RuntimeError):
     pass
 
 
+def _workspace(name, slug, sessions, path):
+    """A CursorWorkspace-shaped stand-in for the listing."""
+    return types.SimpleNamespace(
+        name = name,
+        slug = slug,
+        session_count = sessions,
+        project_path = path,
+        path_display = str(path) if path else slug,
+    )
+
+
 def _result(**overrides):
     """A CursorImportResult-shaped stand-in, with everything empty by default."""
     fields = {
+        "slug": "work-my-app",
         "project_path": "/work/my-app",
         "project_id": "cursor-abc123",
         "project_name": "my-app",
+        "project_display_name": "Cursor · my-app",
+        "already_imported": False,
+        "has_cursor_data": True,
+        "folder_missing": False,
         "dry_run": False,
         "instructions_chars": 0,
         "instruction_files": [],
@@ -60,7 +76,15 @@ def fake_backend(monkeypatch):
     reached.
     """
     calls: list[dict] = []
-    state = {"result": _result(), "raise": None}
+    state = {
+        "result": _result(),
+        "results": None,
+        "raise": None,
+        "workspaces": [
+            _workspace("my-app", "work-my-app", 3, "/work/my-app"),
+            _workspace("gone", "Users-me-gone", 7, None),
+        ],
+    }
 
     module = types.ModuleType("studio.backend.core.cursor_import")
 
@@ -70,7 +94,19 @@ def fake_backend(monkeypatch):
             raise state["raise"]
         return state["result"]
 
+    def import_all_cursor_workspaces(**kwargs):
+        calls.append({"all": True, **kwargs})
+        if state["raise"] is not None:
+            raise state["raise"]
+        return state["results"] or [state["result"]]
+
+    def list_cursor_workspaces(home = None):
+        calls.append({"list": True, "home": home})
+        return state["workspaces"]
+
     module.import_cursor_project = import_cursor_project
+    module.import_all_cursor_workspaces = import_all_cursor_workspaces
+    module.list_cursor_workspaces = list_cursor_workspaces
     module.CursorImportError = _FakeImportError
 
     names = {
@@ -206,3 +242,47 @@ def test_path_defaults_to_the_current_directory(fake_backend):
 
     assert result.exit_code == 0, result.output
     assert str(fake_backend.calls[0]["path"]) == "."
+
+
+def test_list_shows_what_cursor_has_and_imports_nothing(fake_backend):
+    result = _invoke(["--list"])
+
+    assert result.exit_code == 0, result.output
+    assert "2 Cursor project(s)" in result.output
+    assert "my-app" in result.output
+    assert "/work/my-app" in result.output
+    # A project whose folder is gone says so rather than showing a stale path.
+    assert "folder no longer exists" in result.output
+    assert all("path" not in call for call in fake_backend.calls)
+
+
+def test_all_imports_every_project(fake_backend):
+    fake_backend.state["results"] = [
+        _result(threads = [("s1", "One")], transcripts_found = 1, message_count = 4),
+        _result(
+            project_name = "second", threads = [("s2", "Two")], transcripts_found = 1, message_count = 6
+        ),
+    ]
+
+    result = _invoke(["--all"])
+
+    assert result.exit_code == 0, result.output
+    call = fake_backend.calls[0]
+    assert call["all"] is True
+    assert call["slugs"] is None
+    assert "Imported 2 projects, 2 chats, 10 messages in total." in result.output
+
+
+def test_slug_imports_just_that_project(fake_backend):
+    result = _invoke(["--slug", "Users-me-gone"])
+
+    assert result.exit_code == 0, result.output
+    assert fake_backend.calls[0]["slugs"] == ["Users-me-gone"]
+
+
+def test_a_folder_and_all_together_is_rejected(fake_backend):
+    result = _invoke(["/work/my-app", "--all"])
+
+    assert result.exit_code == 2
+    assert "choose one of" in result.output
+    assert fake_backend.calls == []

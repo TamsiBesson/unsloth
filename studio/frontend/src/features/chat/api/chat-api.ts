@@ -95,7 +95,9 @@ export function notifyChatHistoryUpdated(): void {
   }
 }
 
-function notifyChatProjectsUpdated(): void {
+// Exported for writes that bypass this module: the Cursor import creates
+// projects and threads in one backend call, so the lists have to be told.
+export function notifyChatProjectsUpdated(): void {
   notifyChatHistoryUpdated();
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(CHAT_PROJECTS_UPDATED_EVENT));

@@ -18,12 +18,16 @@ import {
   uploadStagedSources,
 } from "@/features/rag/components/project-source-dropzone";
 import { toast } from "@/lib/toast";
-import { Folder02Icon } from "@hugeicons/core-free-icons";
+import { cn } from "@/lib/utils";
+import { ArrowRight01Icon, Folder02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
+import { notifyChatProjectsUpdated } from "../api/chat-api";
+import type { CursorImportResult } from "../api/cursor-import-api";
 import { createChatProject } from "../hooks/use-chat-projects";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ProjectRecord } from "../types";
+import { CursorImportPanel } from "./cursor-import-panel";
 
 function currentRoute(): string {
   if (typeof window === "undefined") return "";
@@ -53,6 +57,9 @@ export function NewProjectDialog({
   const [name, setName] = useState("");
   const [staged, setStaged] = useState<StagedSource[]>([]);
   const [busy, setBusy] = useState(false);
+  // The dialog is either naming a fresh project or picking Cursor projects to
+  // bring across; both end in a project, so they share the one entry point.
+  const [importingCursor, setImportingCursor] = useState(false);
   // A desktop drop reaches `staged` only once its native registration settles.
   // Creating before then would upload without the files the user just dropped.
   const [stagingDrop, setStagingDrop] = useState(false);
@@ -72,6 +79,24 @@ export function NewProjectDialog({
     setName("");
     setStaged([]);
     setStagingDrop(false);
+    setImportingCursor(false);
+  }
+
+  // An import writes projects, threads, prompts and MCP servers in one backend
+  // call, so the lists that would otherwise refetch on their own are told here.
+  function afterCursorImport(result: CursorImportResult) {
+    notifyChatProjectsUpdated();
+    onOpenChange(false);
+    reset();
+    const [first] = result.projects;
+    const runtime = useChatRuntimeStore.getState();
+    runtime.setActiveThreadId(null);
+    if (result.projects.length === 1 && first) {
+      runtime.setActiveProjectId(first.project_id);
+      navigate({ to: "/chat", search: { project: first.project_id } });
+      return;
+    }
+    navigate({ to: "/projects" });
   }
 
   // Every close path routes through here: callers keep this mounted, so a draft
@@ -126,55 +151,104 @@ export function NewProjectDialog({
         close();
       }}
     >
-      <DialogContent className="corner-squircle dialog-soft-surface gap-5 sm:max-w-lg">
+      <DialogContent
+        className={cn(
+          "corner-squircle dialog-soft-surface gap-5",
+          importingCursor ? "sm:max-w-2xl" : "sm:max-w-lg",
+        )}
+      >
         <DialogHeader>
-          <DialogTitle className="text-ui-21">{title}</DialogTitle>
+          <DialogTitle className="text-ui-21">
+            {importingCursor ? "Import from Cursor" : title}
+          </DialogTitle>
         </DialogHeader>
-        {/* Name field: folder glyph in its own cell, divided from the input. */}
-        <div className="flex items-stretch overflow-hidden rounded-[16px] border border-border bg-background transition-colors focus-within:border-ring has-[input:disabled]:opacity-50 dark:border-transparent dark:bg-white/[0.06]">
-          <span className="flex w-9 shrink-0 items-center justify-center text-muted-foreground">
-            <HugeiconsIcon
-              icon={Folder02Icon}
-              strokeWidth={1.75}
-              className="size-5"
-            />
-          </span>
-          <span aria-hidden="true" className="my-3 w-px bg-border" />
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void commitCreate();
-              }
-            }}
-            autoFocus={true}
-            disabled={busy}
-            maxLength={120}
-            placeholder="Project name"
-            aria-label="Project name"
-            className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-2.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+        {importingCursor ? (
+          <CursorImportPanel
+            onBack={() => setImportingCursor(false)}
+            onImported={afterCursorImport}
           />
-        </div>
-        <ProjectSourceDropzone
-          staged={staged}
-          onChange={setStaged}
-          disabled={busy}
-          onPendingChange={setStagingDrop}
-        />
-        <DialogFooter className="flex-wrap gap-2 sm:justify-end">
-          <Button type="button" variant="ghost" disabled={busy} onClick={close}>
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            onClick={() => void commitCreate()}
-            disabled={!name.trim() || busy || stagingDrop}
-          >
-            {busy ? "Creating…" : stagingDrop ? "Adding sources…" : submitLabel}
-          </Button>
-        </DialogFooter>
+        ) : (
+          <>
+            {/* Name field: folder glyph in its own cell, divided from the input. */}
+            <div className="flex items-stretch overflow-hidden rounded-[16px] border border-border bg-background transition-colors focus-within:border-ring has-[input:disabled]:opacity-50 dark:border-transparent dark:bg-white/[0.06]">
+              <span className="flex w-9 shrink-0 items-center justify-center text-muted-foreground">
+                <HugeiconsIcon
+                  icon={Folder02Icon}
+                  strokeWidth={1.75}
+                  className="size-5"
+                />
+              </span>
+              <span aria-hidden="true" className="my-3 w-px bg-border" />
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void commitCreate();
+                  }
+                }}
+                autoFocus={true}
+                disabled={busy}
+                maxLength={120}
+                placeholder="Project name"
+                aria-label="Project name"
+                className="min-w-0 flex-1 bg-transparent py-4 pr-4 pl-2.5 text-base outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
+              />
+            </div>
+            <ProjectSourceDropzone
+              staged={staged}
+              onChange={setStaged}
+              disabled={busy}
+              onPendingChange={setStagingDrop}
+            />
+            {/* Offered only when this dialog is creating a project outright: a caller
+            with its own follow-up (moving a chat into the new project) has
+            nothing to do with a batch of imported ones. */}
+            {!onCreated && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setImportingCursor(true)}
+                className="flex items-center justify-between gap-3 rounded-[16px] border border-border px-4 py-3 text-left transition-colors hover:border-ring disabled:opacity-50 dark:border-transparent dark:bg-white/[0.04] dark:hover:bg-white/[0.07]"
+              >
+                <span className="min-w-0">
+                  <span className="block text-ui-13">Import from Cursor</span>
+                  <span className="block text-ui-11 text-muted-foreground">
+                    Bring your projects across with their chats, rules and MCP
+                    servers.
+                  </span>
+                </span>
+                <HugeiconsIcon
+                  icon={ArrowRight01Icon}
+                  strokeWidth={1.75}
+                  className="size-5 shrink-0 text-muted-foreground"
+                />
+              </button>
+            )}
+            <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={close}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={() => void commitCreate()}
+                disabled={!name.trim() || busy || stagingDrop}
+              >
+                {busy
+                  ? "Creating…"
+                  : stagingDrop
+                    ? "Adding sources…"
+                    : submitLabel}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

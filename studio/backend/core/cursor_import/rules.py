@@ -190,7 +190,7 @@ def _truncate(text: str, limit: int = MAX_TEXT_CHARS) -> str:
 
 
 def build_project_instructions(
-    project_path: Path, documents: list[tuple[str, str]], rules: list[CursorRule]
+    source_label: str, documents: list[tuple[str, str]], rules: list[CursorRule]
 ) -> str:
     """Compose the always-on context: ``AGENTS.md`` plus always-applied rules.
 
@@ -202,7 +202,7 @@ def build_project_instructions(
     if not documents and not always:
         return ""
 
-    sections = [f"# Imported from Cursor\n\nSource project: {project_path}"]
+    sections = [f"# Imported from Cursor\n\nSource project: {source_label}"]
     for relative, text in documents:
         sections.append(f"## {relative}\n\n{text}")
     for rule in always:

@@ -110,21 +110,26 @@ subagent:
 unsloth start claude --as-subagent --model unsloth/model-GGUF:quant
 ```
 
-Already working in Cursor? Bring the project across, entirely offline:
+Already working in Cursor? Bring your projects across, entirely offline. In the
+desktop app, **Create project → Import from Cursor** lists every project Cursor
+has on the machine, with its chat count, so you can take one, several, or all of
+them. From the terminal:
 
 ```bash
-unsloth import cursor /path/to/project
+unsloth import cursor --list            # what Cursor has on this machine
+unsloth import cursor --all             # every project
+unsloth import cursor /path/to/project  # just this folder
 ```
 
-This reads the project's own files and writes straight to your local Studio
-database, so no server has to be running and nothing leaves the machine. It
-imports MCP servers from `.cursor/mcp.json`, `AGENTS.md` and always-applied
-`.cursor/rules` as the project's instructions, conditional rules as prompt
-library entries, and past agent sessions as Studio chats you can continue on a
-local model. Add `--dry-run` to see what it would do, `--global-mcp` to include
-the servers in `~/.cursor/mcp.json`, and `--no-history` for configuration only.
-Running it again after more work in Cursor updates the same project rather than
-duplicating it.
+This reads Cursor's own files and writes straight to your local Studio database,
+so no server has to be running and nothing leaves the machine. Each project
+arrives with its MCP servers from `.cursor/mcp.json`, its `AGENTS.md` and
+always-applied `.cursor/rules` as the project's instructions, its conditional
+rules as prompt library entries, and its past agent sessions as Studio chats you
+can continue on a local model. Add `--dry-run` to see what it would do,
+`--global-mcp` to include the servers in `~/.cursor/mcp.json`, and `--no-history`
+for configuration only. Running it again after more work in Cursor updates the
+same projects rather than duplicating them.
 
 ## 📥 Install
 Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/download)**, the desktop app; **[Unsloth Studio](https://unsloth.ai/docs/new/studio/)**, the web UI; or **Unsloth Core**, the code based version.
