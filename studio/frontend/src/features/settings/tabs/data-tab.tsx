@@ -34,6 +34,7 @@ import { usePlatformStore } from "@/config/env";
 import {
   COMBINED_EXPORT_FORMATS_LIST,
   EXPORT_FORMATS_LIST,
+  type FineTuneBuildOptions,
   type FineTuneFormat,
   archiveAllChatItems,
   bulkExportConversationsByScope,
@@ -225,6 +226,10 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
   const [fineTuneExporting, setFineTuneExporting] = useState(false);
   const [openingRecipe, setOpeningRecipe] = useState(false);
   const [loadingTraining, setLoadingTraining] = useState(false);
+  const [importingReplies, setImportingReplies] = useState(false);
+  const [replySources, setReplySources] = useState<ExternalImportSource[]>([
+    ...EXTERNAL_IMPORT_SOURCES,
+  ]);
   // Chat-only hosts redirect /studio back to /chat, so loading a dataset in the Train tab would
   // upload it and then strand the user; gate the action the same way the sidebar gates Train.
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
@@ -523,10 +528,10 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     }
   };
 
-  const handleFineTuneExport = async () => {
+  const handleFineTuneExport = async (options?: FineTuneBuildOptions) => {
     setFineTuneExporting(true);
     try {
-      await exportFineTuneJsonl(fineTuneFormat);
+      await exportFineTuneJsonl(fineTuneFormat, options);
     } catch (error) {
       if (!isDownloadCancelled(error)) {
         toast.error(t("settings.data.fineTuneExportFailed"), {
@@ -538,14 +543,17 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     }
   };
 
-  const handleOpenInRecipes = async () => {
+  const handleOpenInRecipes = async (options?: FineTuneBuildOptions) => {
     setOpeningRecipe(true);
     try {
       // Recipe Studio and its database are not needed unless this action runs.
       const { createFineTuneRecipeFromChats } = await import(
         "../components/finetune-recipe"
       );
-      const recipeId = await createFineTuneRecipeFromChats(fineTuneFormat);
+      const recipeId = await createFineTuneRecipeFromChats(
+        fineTuneFormat,
+        options,
+      );
       if (!recipeId) return;
       useSettingsDialogStore.getState().closeDialog();
       void navigate({ to: "/data-recipes/$recipeId", params: { recipeId } });
@@ -558,7 +566,7 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     }
   };
 
-  const handleUseInTraining = async () => {
+  const handleUseInTraining = async (options?: FineTuneBuildOptions) => {
     setLoadingTraining(true);
     try {
       // Same deferred module as above. The training store and datasets-api it also pulls stay eager
@@ -567,7 +575,10 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
       const { loadFineTuneDatasetInTrainTab } = await import(
         "../components/finetune-recipe"
       );
-      const loaded = await loadFineTuneDatasetInTrainTab(fineTuneFormat);
+      const loaded = await loadFineTuneDatasetInTrainTab(
+        fineTuneFormat,
+        options,
+      );
       if (!loaded) return;
       useSettingsDialogStore.getState().closeDialog();
       void navigate({ to: "/studio" });
@@ -586,12 +597,57 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
     export: t("settings.data.fineTuneExportAction"),
   } as const;
   const fineTuneBusy = loadingTraining || openingRecipe || fineTuneExporting;
-  const runFineTuneAction = () => {
+  const runFineTuneAction = (options?: FineTuneBuildOptions) => {
     if (fineTuneAction === "train") {
       if (chatOnly) return;
-      void handleUseInTraining();
-    } else if (fineTuneAction === "recipes") void handleOpenInRecipes();
-    else void handleFineTuneExport();
+      void handleUseInTraining(options);
+    } else if (fineTuneAction === "recipes") void handleOpenInRecipes(options);
+    else void handleFineTuneExport(options);
+  };
+
+  const toggleReplySource = (source: ExternalImportSource) => {
+    setReplySources((current) =>
+      current.includes(source)
+        ? current.filter((item) => item !== source)
+        : [...current, source],
+    );
+  };
+
+  const selectedReplySources = EXTERNAL_IMPORT_SOURCES.filter((source) =>
+    replySources.includes(source),
+  );
+  const replySourceLabel =
+    selectedReplySources.length === EXTERNAL_IMPORT_SOURCES.length
+      ? t("settings.data.externalRepliesAll")
+      : selectedReplySources.length === 0
+        ? t("settings.data.externalRepliesNone")
+        : selectedReplySources
+            .map((source) => EXTERNAL_IMPORT_LABELS[source])
+            .join(", ");
+
+  const trainOnExternalReplies = async () => {
+    if (selectedReplySources.length === 0) {
+      toast.info(t("settings.data.externalRepliesNoneSelected"));
+      return;
+    }
+    setImportingReplies(true);
+    try {
+      for (const source of selectedReplySources) {
+        if (!externalStatus[source]?.available) continue;
+        await importExternalChats(source);
+        await refreshExternalStatus(source);
+      }
+      notifyChatProjectsUpdated();
+      setCount(await countAllChats().catch(() => count));
+    } catch (error) {
+      toast.error(t("settings.chat.importFailed"), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    } finally {
+      setImportingReplies(false);
+    }
+    runFineTuneAction({ importedFrom: selectedReplySources });
   };
 
   const openClearConfirmation = (deleteFiles?: boolean) => {
@@ -1076,7 +1132,7 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
             </DropdownMenu>
             <Button
               size="icon-sm"
-              onClick={runFineTuneAction}
+              onClick={() => runFineTuneAction()}
               disabled={fineTuneBusy || count === 0}
               aria-label={t("settings.data.fineTuneRunAction")}
               title={`${t("settings.data.fineTuneRunAction")}: ${fineTuneActionLabels[fineTuneAction]}`}
@@ -1091,6 +1147,60 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
                   className="size-4"
                 />
               )}
+            </Button>
+          </div>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.data.externalReplies")}
+          description={t("settings.data.externalRepliesDescription")}
+        >
+          <div className="flex items-center gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild={true}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-44 justify-between"
+                >
+                  <span className="truncate">{replySourceLabel}</span>
+                  <HugeiconsIcon
+                    icon={ChevronDownStandardIcon}
+                    className="size-3.5 shrink-0"
+                  />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                {EXTERNAL_IMPORT_SOURCES.map((source) => (
+                  <DropdownMenuItem
+                    key={source}
+                    onSelect={(event) => {
+                      event.preventDefault();
+                      toggleReplySource(source);
+                    }}
+                  >
+                    <span className="flex-1">
+                      {EXTERNAL_IMPORT_LABELS[source]}
+                    </span>
+                    {replySources.includes(source) ? (
+                      <HugeiconsIcon icon={Tick02Icon} className="size-4" />
+                    ) : null}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              size="sm"
+              onClick={() => void trainOnExternalReplies()}
+              disabled={
+                importingReplies ||
+                fineTuneBusy ||
+                selectedReplySources.length === 0
+              }
+            >
+              {importingReplies || fineTuneBusy ? (
+                <Spinner className="size-3.5 mr-1.5" />
+              ) : null}
+              {fineTuneActionLabels[fineTuneAction]}
             </Button>
           </div>
         </SettingsRow>

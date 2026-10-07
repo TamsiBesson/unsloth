@@ -17,6 +17,7 @@ type StoredMessage = {
   createdAt: number;
   role: string;
   content: string;
+  metadata?: { importedFrom?: string };
 };
 
 type FineTuneExport = {
@@ -82,13 +83,17 @@ function loadBuilder(chats: Record<string, StoredMessage[]>) {
     unwrapPastedTextContent,
   } as Record<string, unknown>;
   vm.runInNewContext(javascript, context);
-  return context.__build as (format: string) => Promise<FineTuneExport>;
+  return context.__build as (
+    format: string,
+    options?: { importedFrom?: readonly string[] },
+  ) => Promise<FineTuneExport>;
 }
 
 async function fineTuneMessages(
   chats: Record<string, StoredMessage[]>,
   liveBranch: string[] | null = null,
   openedEarlier: string[] = [],
+  options?: { importedFrom?: readonly string[] },
 ) {
   const build = loadBuilder(chats);
   const unregisters = liveBranch
@@ -103,7 +108,7 @@ async function fineTuneMessages(
       )
     : [];
   try {
-    const { lines } = await build("openai");
+    const { lines } = await build("openai", options);
     return [...lines].map((line) => JSON.parse(line).messages);
   } finally {
     for (const unregister of unregisters) unregister();
@@ -143,6 +148,53 @@ test("chat fine-tune data uses the newest reply when no chat is open", async () 
       { role: "assistant", content: "Pears." },
     ],
   ]);
+});
+
+test("external reply training keeps imported turns and drops later Studio replies", async () => {
+  const imported = storedMessages([
+    ["u1", null, "user", "Fix the bug."],
+    ["a1", "u1", "assistant", "Here is the patch."],
+    ["a2", "a1", "assistant", "I edited it in Studio."],
+  ]);
+  imported[0].metadata = { importedFrom: "cursor" };
+  imported[1].metadata = { importedFrom: "cursor" };
+  const claude = storedMessages([
+    ["c-u", null, "user", "Explain the test."],
+    ["c-a", "c-u", "assistant", "The assertion checks the reply."],
+  ]);
+  claude[0].metadata = { importedFrom: "claude" };
+  claude[1].metadata = { importedFrom: "claude" };
+  const studio = storedMessages([
+    ["s-u", null, "user", "Local question."],
+    ["s-a", "s-u", "assistant", "Local answer."],
+  ]);
+  const scope = { importedFrom: ["cursor"] as const };
+
+  assert.deepEqual(
+    await fineTuneMessages({ imported, claude, studio }, null, [], scope),
+    [
+      [
+        { role: "user", content: "Fix the bug." },
+        { role: "assistant", content: "Here is the patch." },
+      ],
+    ],
+  );
+
+  assert.deepEqual(
+    await fineTuneMessages({ imported, claude, studio }, null, [], {
+      importedFrom: ["cursor", "codex", "claude"],
+    }),
+    [
+      [
+        { role: "user", content: "Fix the bug." },
+        { role: "assistant", content: "Here is the patch." },
+      ],
+      [
+        { role: "user", content: "Explain the test." },
+        { role: "assistant", content: "The assertion checks the reply." },
+      ],
+    ],
+  );
 });
 
 test("chat fine-tune data keeps chats opened earlier on their newest reply", async () => {

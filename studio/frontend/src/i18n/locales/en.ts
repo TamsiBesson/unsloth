@@ -2765,6 +2765,13 @@ export const en = {
       fineTuneExport: "Use chats as training data",
       fineTuneExportDescription:
         "Create a fine-tuning JSONL dataset from your chats. Load it in Train, refine in Recipes, or export it.",
+      externalReplies: "Train on Cursor, Claude, and Codex replies",
+      externalRepliesDescription:
+        "Import the latest replies from the tools you select and use them as training targets for a local model. Load the dataset in Train and pick the model there. Replies written in Studio afterwards are left out.",
+      externalRepliesAll: "Cursor, Claude, Codex",
+      externalRepliesNone: "No tool selected",
+      externalRepliesNoneSelected:
+        "Select at least one of Cursor, Claude Code, or Codex.",
       fineTuneExportAction: "Export JSONL",
       fineTuneRunAction: "Run",
       fineTuneExportingAction: "Exporting...",

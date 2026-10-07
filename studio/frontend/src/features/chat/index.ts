@@ -482,7 +482,9 @@ export {
   exportBulkConversationsMerged,
   exportBulkConversationsSeparate,
   exportFineTuneJsonl,
+  fineTuneEmptyMessage,
   type ConvExportFormat,
+  type FineTuneBuildOptions,
   type FineTuneFormat,
 } from "./prompt-storage/prompt-storage-dialog";
 export {

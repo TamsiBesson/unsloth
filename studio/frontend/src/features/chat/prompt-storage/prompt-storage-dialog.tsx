@@ -988,10 +988,44 @@ function turnsToFineTuneLines(
   return [JSON.stringify({ messages: turns })];
 }
 
-/** Every non-archived chat (Recents and Projects) as training-ready JSONL. */
+const IMPORTED_REPLY_SOURCES = new Set(["cursor", "claude", "codex"]);
+
+/** Restrict the dataset to replies imported from Cursor, Claude Code, or Codex. */
+export type FineTuneBuildOptions = {
+  importedFrom?: readonly string[];
+};
+
+function messageImportedFrom(message: { metadata?: unknown }): string | null {
+  const metadata = message.metadata;
+  if (!metadata || typeof metadata !== "object") return null;
+  const source = (metadata as { importedFrom?: unknown }).importedFrom;
+  return typeof source === "string" && IMPORTED_REPLY_SOURCES.has(source)
+    ? source
+    : null;
+}
+
+function allowedImportedSources(
+  options?: FineTuneBuildOptions,
+): Set<string> | null {
+  if (!options?.importedFrom) return null;
+  return new Set(
+    options.importedFrom.filter((source) => IMPORTED_REPLY_SOURCES.has(source)),
+  );
+}
+
+export function fineTuneEmptyMessage(options?: FineTuneBuildOptions): string {
+  return options?.importedFrom
+    ? "No replies from Cursor, Claude Code, or Codex to train on yet."
+    : "No chats with a user and assistant exchange to export.";
+}
+
+/** Every non-archived chat (Recents and Projects) as training-ready JSONL.
+ *  With `importedFrom`, only turns those tools wrote are kept, so a chat continued in Studio does not train on the local model's own replies. */
 export async function buildFineTuneJsonl(
   format: FineTuneFormat = "openai",
+  options?: FineTuneBuildOptions,
 ): Promise<FineTuneExportResult> {
+  const allowed = allowedImportedSources(options);
   const threads = await listStoredChatThreads({ includeArchived: false });
   const ids = [...new Set(threads.map((t) => t.id))];
   const lines: string[] = [];
@@ -1013,7 +1047,14 @@ export async function buildFineTuneJsonl(
           headId: liveBranchHeadId(liveBranch, raw),
         }) as typeof raw)
       : raw;
-    const turns = messagesToFineTuneTurns([...instructions, ...ordered]);
+    // Project instructions stay on the all-chats export. External-reply training keeps only turns those tools wrote.
+    const trainable = allowed
+      ? ordered.filter((message) => {
+          const source = messageImportedFrom(message as { metadata?: unknown });
+          return source != null && allowed.has(source);
+        })
+      : [...instructions, ...ordered];
+    const turns = messagesToFineTuneTurns(trainable);
     const converted = turns ? turnsToFineTuneLines(turns, format) : [];
     if (converted.length === 0) {
       skipped += 1;
@@ -1028,16 +1069,18 @@ export async function buildFineTuneJsonl(
 /** Download the fine-tuning JSONL; returns the conversation count. */
 export async function exportFineTuneJsonl(
   format: FineTuneFormat = "openai",
+  options?: FineTuneBuildOptions,
 ): Promise<number> {
-  const { lines, conversations, skipped } = await buildFineTuneJsonl(format);
+  const { lines, conversations, skipped } = await buildFineTuneJsonl(format, options);
   if (conversations === 0) {
-    toast.info("No chats with a user and assistant exchange to export.");
+    toast.info(fineTuneEmptyMessage(options));
     return 0;
   }
   const suffix = format === "openai" ? "" : `-${format}`;
+  const stem = options?.importedFrom ? "external-replies" : "chat-finetune";
   await downloadBlob(
     ndjsonBody(lines),
-    `chat-finetune${suffix}-${exportTs()}.jsonl`,
+    `${stem}${suffix}-${exportTs()}.jsonl`,
     "application/x-ndjson",
   );
   if (skipped > 0) {

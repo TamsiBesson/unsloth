@@ -4,7 +4,12 @@
 // Settings Data tab glue: turn chat history into a fine-tuning JSONL, stage
 // it as a Data Recipe seed upload, and open a new recipe on that file.
 
-import { type FineTuneFormat, buildFineTuneJsonl } from "@/features/chat";
+import {
+  type FineTuneBuildOptions,
+  type FineTuneFormat,
+  buildFineTuneJsonl,
+  fineTuneEmptyMessage,
+} from "@/features/chat";
 import { saveRecipe } from "@/features/data-recipes/data/recipes-db";
 import { createEmptyRecipePayload } from "@/features/recipe-studio";
 import { inspectSeedUpload } from "@/features/recipe-studio/api";
@@ -28,16 +33,18 @@ function base64FromString(value: string): string {
  *  null when there is nothing to export. */
 export async function createFineTuneRecipeFromChats(
   format: FineTuneFormat = "openai",
+  options?: FineTuneBuildOptions,
 ): Promise<string | null> {
-  const { lines, conversations } = await buildFineTuneJsonl(format);
+  const { lines, conversations } = await buildFineTuneJsonl(format, options);
   if (conversations === 0) {
-    toast.info("No chats with a user and assistant exchange to export.");
+    toast.info(fineTuneEmptyMessage(options));
     return null;
   }
 
   const dateLabel = new Date().toISOString().slice(0, 10);
   const suffix = format === "openai" ? "" : `-${format}`;
-  const filename = `chat-finetune${suffix}-${dateLabel}.jsonl`;
+  const stem = options?.importedFrom ? "external-replies" : "chat-finetune";
+  const filename = `${stem}${suffix}-${dateLabel}.jsonl`;
   const inspected = await inspectSeedUpload({
     filename,
     // biome-ignore lint/style/useNamingConvention: api schema
@@ -65,7 +72,9 @@ export async function createFineTuneRecipeFromChats(
   payload.ui.local_file_name = filename;
 
   const record = await saveRecipe({
-    name: `Chat fine-tuning ${dateLabel}`,
+    name: options?.importedFrom
+      ? `External replies ${dateLabel}`
+      : `Chat fine-tuning ${dateLabel}`,
     payload,
   });
   return record.id;
@@ -76,18 +85,20 @@ export async function createFineTuneRecipeFromChats(
  *  false when there is nothing to export. */
 export async function loadFineTuneDatasetInTrainTab(
   format: FineTuneFormat = "openai",
+  options?: FineTuneBuildOptions,
 ): Promise<boolean> {
-  const { lines, conversations } = await buildFineTuneJsonl(format);
+  const { lines, conversations } = await buildFineTuneJsonl(format, options);
   if (conversations === 0) {
-    toast.info("No chats with a user and assistant exchange to export.");
+    toast.info(fineTuneEmptyMessage(options));
     return false;
   }
 
   const dateLabel = new Date().toISOString().slice(0, 10);
   const suffix = format === "openai" ? "" : `-${format}`;
+  const stem = options?.importedFrom ? "external-replies" : "chat-finetune";
   const file = new File(
     [lines.join("\n")],
-    `chat-finetune${suffix}-${dateLabel}.jsonl`,
+    `${stem}${suffix}-${dateLabel}.jsonl`,
     { type: "application/x-ndjson" },
   );
   const uploaded = await uploadTrainingDataset(file);
