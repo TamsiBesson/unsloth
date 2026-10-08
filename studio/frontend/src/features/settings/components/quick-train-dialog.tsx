@@ -28,6 +28,7 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 import { useNavigate } from "@tanstack/react-router";
@@ -247,6 +248,16 @@ export function QuickTrainDialog({
       );
     } finally {
       setConnecting(false);
+    }
+  };
+
+  // The tool opens the default browser profile, which may be signed in to another account.
+  const copySignInLink = async () => {
+    if (!signIn?.url) return;
+    if (await copyToClipboard(signIn.url)) {
+      toast.success(t("linkMenu.linkCopied"));
+    } else {
+      toast.error(t("linkMenu.copyFailed"));
     }
   };
 
@@ -652,6 +663,14 @@ export function QuickTrainDialog({
                     }}
                   >
                     {t("settings.data.quickTrainOpenSignIn")}
+                  </button>
+                  {" · "}
+                  <button
+                    type="button"
+                    className="font-medium text-foreground underline decoration-border underline-offset-2 transition-colors hover:decoration-foreground"
+                    onClick={() => void copySignInLink()}
+                  >
+                    {t("linkMenu.copyLink")}
                   </button>
                 </>
               ) : null}
