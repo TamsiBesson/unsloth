@@ -230,6 +230,12 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
   const [replySources, setReplySources] = useState<ExternalImportSource[]>([
     ...EXTERNAL_IMPORT_SOURCES,
   ]);
+  const [quickTrainOpen, setQuickTrainOpen] = useState(false);
+  const [quickTrainOpening, setQuickTrainOpening] = useState(false);
+  const [QuickTrainDialog, setQuickTrainDialog] = useState<
+    | typeof import("../components/quick-train-dialog").QuickTrainDialog
+    | null
+  >(null);
   // Chat-only hosts redirect /studio back to /chat, so loading a dataset in the Train tab would
   // upload it and then strand the user; gate the action the same way the sidebar gates Train.
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
@@ -648,6 +654,21 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
       setImportingReplies(false);
     }
     runFineTuneAction({ importedFrom: selectedReplySources });
+  };
+
+  const openQuickTrain = async () => {
+    if (chatOnly) return;
+    setQuickTrainOpening(true);
+    try {
+      // Deferred like the recipe workflow: the click loads the trainer, the settings tab does not.
+      if (!QuickTrainDialog) {
+        const loaded = await import("../components/quick-train-dialog");
+        setQuickTrainDialog(() => loaded.QuickTrainDialog);
+      }
+      setQuickTrainOpen(true);
+    } finally {
+      setQuickTrainOpening(false);
+    }
   };
 
   const openClearConfirmation = (deleteFiles?: boolean) => {
@@ -1204,6 +1225,20 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
             </Button>
           </div>
         </SettingsRow>
+        <SettingsRow
+          label={t("settings.data.quickTrain")}
+          description={t("settings.data.quickTrainDescription")}
+        >
+          <Button
+            type="button"
+            size="sm"
+            disabled={chatOnly || quickTrainOpening}
+            onClick={() => void openQuickTrain()}
+          >
+            {quickTrainOpening ? <Spinner className="mr-1.5 size-3.5" /> : null}
+            {t("settings.data.quickTrainAction")}
+          </Button>
+        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection title={t("settings.data.deletionSection")}>
@@ -1313,6 +1348,21 @@ export function DataTab({ searchEntry }: { searchEntry?: string }) {
 
       {/* Embedding model settings are installation-wide (owner-only routes). */}
       {isOwner ? <DocumentsRagSection /> : null}
+
+      {QuickTrainDialog ? (
+        <QuickTrainDialog
+          open={quickTrainOpen}
+          onOpenChange={setQuickTrainOpen}
+          initialSources={selectedReplySources}
+          externalStatus={externalStatus}
+          onImported={async () => {
+            for (const source of selectedReplySources) {
+              await refreshExternalStatus(source);
+            }
+            setCount(await countAllChats().catch(() => count));
+          }}
+        />
+      ) : null}
 
       <Dialog open={archiveConfirmOpen} onOpenChange={setArchiveConfirmOpen}>
         <DialogContent className="max-w-md">
