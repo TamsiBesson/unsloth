@@ -2799,7 +2799,8 @@ export const en = {
         "Connected with an API key, which bills per use. Reconnect to use your subscription.",
       quickTrainConnect: "Connect",
       quickTrainReconnect: "Reconnect",
-      quickTrainFinishSignIn: "Finish signing in in your browser.",
+      quickTrainFinishSignIn:
+        "Approve the sign-in in the browser signed in to your account.",
       quickTrainOpenSignIn: "Open the sign-in page",
       quickTrainConnected: "{teacher} is connected.",
       quickTrainSignInTimeout:

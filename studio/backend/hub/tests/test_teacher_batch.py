@@ -246,6 +246,18 @@ def test_login_returns_the_sign_in_link_and_replaces_a_pending_one(monkeypatch, 
     assert started[0].terminated and not started[1].terminated
 
 
+def test_the_sign_in_tool_does_not_open_a_browser_itself(monkeypatch, tmp_path):
+    seen = {}
+
+    def popen(argv, **kwargs):
+        seen.update(kwargs["env"])
+        return FakeLogin()
+
+    monkeypatch.setattr(teacher_batch.subprocess, "Popen", popen)
+    teacher_batch._spawn_login(["/bin/agent", "login"], tmp_path / "login.log")
+    assert seen["NO_OPEN_BROWSER"] == "1"
+
+
 def test_a_sign_in_stays_pending_until_it_ends_or_is_abandoned(monkeypatch):
     waiting = FakeLogin()
     abandoned = FakeLogin()

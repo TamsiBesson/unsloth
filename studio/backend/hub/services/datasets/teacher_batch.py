@@ -410,7 +410,9 @@ def _spawn_login(argv: list[str], log_path: Path) -> subprocess.Popen:
         return subprocess.Popen(
             argv,
             cwd = tempfile.gettempdir(),
-            env = _tool_env(),
+            # Studio shows the link instead: a tool opens the default browser profile,
+            # which may be signed in to another account.
+            env = {**_tool_env(), "NO_OPEN_BROWSER": "1"},
             stdin = subprocess.PIPE,
             stdout = log,
             stderr = subprocess.STDOUT,
@@ -465,7 +467,7 @@ def teacher_login_response(
     spawn: Callable[[list[str], Path], subprocess.Popen] = _spawn_login,
     wait_seconds: float = LOGIN_URL_WAIT_SECONDS,
 ) -> TeacherLoginResponse:
-    """Start the tool's own sign-in. It opens the browser and keeps running until approved."""
+    """Start the tool's own sign-in and return its link. It keeps running until approved."""
     executable = find_teacher(request.teacher)
     if executable is None:
         raise HTTPException(
