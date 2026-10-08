@@ -223,12 +223,19 @@ def prompts_from_dataset(dataset_id: str, limit: int, hf_token: HfTokenArg) -> l
     token = hf_token if isinstance(hf_token, str) and hf_token else None
     try:
         with recording_a_request_token_fetch(hf_token, dataset_id, "dataset"):
-            streamed = _open_stream(dataset_id, token)
-            # Read past unusable rows so a few blanks do not shrink the batch.
-            return _collect(
-                (request_from_row(row) for row in islice(streamed, limit * 4)),
-                limit,
-            )
+            rows = iter(_open_stream(dataset_id, token))
+            try:
+                # Read past unusable rows so a few blanks do not shrink the batch.
+                return _collect(
+                    (request_from_row(row) for row in islice(rows, limit * 4)),
+                    limit,
+                )
+            finally:
+                # A reader left open is finalized at interpreter exit, where Arrow's
+                # thread pool shutdown can hang the process.
+                close = getattr(rows, "close", None)
+                if close is not None:
+                    close()
     except HTTPException:
         raise
     except Exception as exc:

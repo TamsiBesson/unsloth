@@ -91,6 +91,31 @@ def test_code_datasets_are_offered():
     assert "unsloth/alpaca-cleaned" in listed
 
 
+def test_the_hub_stream_is_closed_after_reading(monkeypatch):
+    closed = []
+    held = []
+
+    def rows():
+        try:
+            for index in range(100):
+                yield {"instruction": f"Write helper number {index} for the parser"}
+        finally:
+            closed.append(True)
+
+    def open_stream(dataset_id, token):
+        stream = rows()
+        # datasets keeps its reader referenced, so it is not closed when the caller returns.
+        held.append(stream)
+        return stream
+
+    monkeypatch.setattr(teacher_batch, "_open_stream", open_stream)
+    prompts = teacher_batch.prompts_from_dataset(
+        "bigcode/self-oss-instruct-sc2-exec-filter-50k", 3, None
+    )
+    assert len(prompts) == 3
+    assert closed == [True]
+
+
 def test_commands_stay_read_only_and_pass_the_chosen_model():
     prompt = "Write a function"
     cursor = teacher_batch.teacher_command(
