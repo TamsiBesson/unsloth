@@ -70,7 +70,8 @@ import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 const MODEL_DEFAULTS_TIMEOUT_MS = 60_000;
 const DATASET_CHECK_TIMEOUT_MS = 60_000;
 const SIGN_IN_POLL_MS = 3_000;
-const SIGN_IN_TIMEOUT_MS = 180_000;
+// The backend abandons a pending sign-in after LOGIN_TIMEOUT_SECONDS (600).
+const SIGN_IN_TIMEOUT_MS = 600_000;
 const AUTO_ONLY: readonly string[] = [TEACHER_AUTO_MODEL];
 
 async function waitUntil(
