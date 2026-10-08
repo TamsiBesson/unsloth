@@ -10,6 +10,7 @@ from typing import Optional
 from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile
 
 from auth.authentication import allow_ambient_hf_token, get_current_subject
+from auth.policy import OwnerOnly
 from hub.dependencies import get_hf_token, get_request_hf_token
 from hub.schemas.datasets import (
     AiAssistMappingRequest,
@@ -23,6 +24,15 @@ from hub.schemas.datasets import (
     LocalDatasetOptionsRequest,
     LocalDatasetOptionsResponse,
     LocalDatasetsResponse,
+    TeacherAnswerRequest,
+    TeacherAnswerResponse,
+    TeacherLoginRequest,
+    TeacherLoginResponse,
+    TeacherPromptsRequest,
+    TeacherPromptsResponse,
+    TeacherSaveRequest,
+    TeacherSaveResponse,
+    TeacherSourcesResponse,
     UploadDatasetResponse,
 )
 from hub.utils.hf_tokens import HfTokenArg
@@ -36,9 +46,58 @@ from hub.schemas.downloads import (
     DownloadDatasetRequest,
     TransportStatusResponse,
 )
-from hub.services.datasets import cache_inventory, downloads, formatting, local, local_options
+from hub.services.datasets import (
+    cache_inventory,
+    downloads,
+    formatting,
+    local,
+    local_options,
+    teacher_batch,
+)
+from utils.account_context import is_owner_context
 
 router = APIRouter()
+
+
+@router.get("/teacher-sources", response_model = TeacherSourcesResponse)
+def teacher_sources(current_subject: str = Depends(get_current_subject)) -> TeacherSourcesResponse:
+    # The tools and their subscriptions belong to the host owner.
+    return teacher_batch.teacher_sources_response(include_tools = is_owner_context())
+
+
+# Authenticate first: until the bearer is resolved the request carries the default (owner) account.
+@router.post(
+    "/teacher-login",
+    response_model = TeacherLoginResponse,
+    dependencies = [Depends(get_current_subject), OwnerOnly],
+)
+def teacher_login(request: TeacherLoginRequest) -> TeacherLoginResponse:
+    return teacher_batch.teacher_login_response(request)
+
+
+@router.post("/teacher-prompts", response_model = TeacherPromptsResponse)
+def teacher_prompts(
+    request: TeacherPromptsRequest,
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+) -> TeacherPromptsResponse:
+    return teacher_batch.teacher_prompts_response(request, hf_token)
+
+
+@router.post(
+    "/teacher-answer",
+    response_model = TeacherAnswerResponse,
+    dependencies = [Depends(get_current_subject), OwnerOnly],
+)
+def teacher_answer(request: TeacherAnswerRequest) -> TeacherAnswerResponse:
+    return teacher_batch.teacher_answer_response(request)
+
+
+@router.post("/teacher-save", response_model = TeacherSaveResponse)
+def teacher_save(
+    request: TeacherSaveRequest, current_subject: str = Depends(get_current_subject)
+) -> TeacherSaveResponse:
+    return teacher_batch.teacher_save_response(request)
 
 
 @router.post("/upload", response_model = UploadDatasetResponse)
