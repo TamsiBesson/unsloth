@@ -3,6 +3,10 @@
 
 export { TrainModelSelector } from "./components/train-model-selector";
 export {
+  toCachedTrainModelDeviceItem,
+  toLocalTrainModelDeviceItem,
+} from "./components/train-model-picker-view-model";
+export {
   type TrainModelDisplayCandidate,
   toTrainModelDisplayCandidate,
   trainModelDisplayCandidateMatchesSelection,

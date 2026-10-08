@@ -12,6 +12,7 @@ export {
   useTrainingRuntimeStore,
 } from "./stores/training-runtime-store";
 export { useTrainingActions } from "./hooks/use-training-actions";
+export { startFreshTrainingRun } from "./lib/start-fresh-training-run";
 
 export {
   getTrainingRunDisplayTitle,
